@@ -245,9 +245,9 @@ TEST_F(GrundfosAlphaTest, UpdateFromSensorCallbackDoesNotBreakTheChain) {
   // An on_value automation that runs component.update while the answer is decoded
   this->flow_.add_on_state_callback([this](float) { this->pump_.update(); });
   this->pump_.update();
-  ASSERT_EQ(this->next_request_(), FRAME_PROCESS);
-  this->reply_(REPLY_PROCESS);
-  EXPECT_EQ(this->next_request_(), FRAME_MOTOR);
+  ASSERT_EQ(this->next_request_(), FRAME_PROCESS_MOTOR);
+  this->reply_(REPLY_PROCESS_MOTOR);
+  EXPECT_TRUE(this->next_request_().empty());  // the poll is done; the callback must not start another
 }
 
 TEST_F(GrundfosAlphaTest, NotConnectedSkipsQuietly) {
