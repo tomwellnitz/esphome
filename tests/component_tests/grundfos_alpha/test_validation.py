@@ -37,13 +37,9 @@ from tests.component_tests.types import SetCoreConfigCallable
 SWITCHES = [CONF_AUTOMATIC_NIGHT_SETBACK, CONF_PUMP_KICK, CONF_CLOCK_PROGRAM]
 
 
-@pytest.mark.parametrize("value", ["5s", "30s", "10min"])
-def test_update_interval_of_5_s_or_more_is_accepted(value: str) -> None:
+@pytest.mark.parametrize("value", ["5s", "30s", "10min", "never"])
+def test_update_interval_of_5_s_or_more_or_never_is_accepted(value: str) -> None:
     assert validate_update_interval(value) == cv.update_interval(value)
-
-
-def test_update_interval_never_is_accepted() -> None:
-    assert validate_update_interval("never") == cv.update_interval("never")
 
 
 @pytest.mark.parametrize("value", ["4s", "1s", "500ms"])
