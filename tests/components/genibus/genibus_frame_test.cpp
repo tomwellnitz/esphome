@@ -253,10 +253,8 @@ TEST(GenibusFrame, ParsesText) {
   // A real ALPHA3's reply to class 7 ID 8 (device_prod_no)
   const Bytes reply = {0x24, 0x0D, 0xF8, 0xE7, 0x07, 0x09, 0x39, 0x39, 0x33,
                        0x37, 0x31, 0x39, 0x32, 0x39, 0x00, 0xDB, 0x55};
-  FrameAssembler assembler;
-  ASSERT_EQ(feed(assembler, reply, 20), 1);
-  ASSERT_TRUE(assembler.crc_ok());
-  ApduReader reader(assembler.apdus());
+  ASSERT_TRUE(frame_crc_ok(reply));
+  ApduReader reader(frame_apdus(reply));
   Apdu apdu{};
   ASSERT_TRUE(reader.next(apdu));
   std::span<const uint8_t> text;
