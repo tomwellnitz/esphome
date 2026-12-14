@@ -610,4 +610,113 @@ TEST(CurrentBasedActuatorTest, EndConfirmTimeStartsAgainWithEachRun) {
   EXPECT_TRUE(s.event == Event::EVENT_OPEN_REACHED);
 }
 
+TEST(CurrentBasedActuatorTest, FullRunTimeFromEndToEnd) {
+  auto a = make();
+  a.set_end_confirm_time(300);
+  a.set_position(0.5f);
+  uint32_t now = 0;
+  a.move_to(now, 0.0f);
+  run(a, now, 15000, OFF, RUN);  // ends when the current falls: closed, confirmed
+  Step s = run(a, now, 1000, OFF, OFF);
+  EXPECT_TRUE(s.event == Event::EVENT_CLOSED_REACHED);
+  EXPECT_EQ(a.last_run().full_run_ms, 0u);  // started in the middle
+  const uint32_t start = now;
+  a.move_to(now, 1.0f);
+  s = run(a, now, 9500, RUN, OFF);
+  EXPECT_TRUE(s.event == Event::EVENT_NONE);
+  s = run(a, now, 1000, OFF, OFF);
+  EXPECT_TRUE(s.event == Event::EVENT_OPEN_REACHED);
+  // Up to the first low reading, without end_confirm_time.
+  EXPECT_EQ(a.last_run().full_run_ms, now - start - 300);
+  EXPECT_EQ(a.last_run().full_run_ms, 9510u);
+}
+
+TEST(CurrentBasedActuatorTest, InterruptedRunHasNoFullRunTime) {
+  auto a = make();
+  a.set_position(0.0f);
+  uint32_t now = 0;
+  a.move_to(now, 0.0f);  // estimate at the end, not confirmed: drives into the end switch
+  Step s = run(a, now, 1000, OFF, OFF);
+  EXPECT_TRUE(s.event == Event::EVENT_CLOSED_REACHED);
+  a.move_to(now, 1.0f);
+  run(a, now, 3000, RUN, OFF);
+  a.stop(now);
+  EXPECT_EQ(a.last_run().full_run_ms, 0u);
+  EXPECT_NEAR(a.last_run().average, RUN, 1e-6);
+}
+
+TEST(CurrentBasedActuatorTest, AverageAndPeakOfTheRunningMotor) {
+  auto a = make();
+  a.set_position(0.5f);
+  uint32_t now = 0;
+  a.move_to(now, 1.0f);
+  // Inrush during start_sensing_delay and the low readings at the end do not count; a reading judged twice once.
+  run(a, now, 500, BLOCK, OFF);
+  Step s = loop_at(a, now += 10, 0.10f, OFF);
+  now += 10;
+  s = a.loop(now, Reading{0.10f, now - 10}, Reading{OFF, now});  // the same reading again
+  s = loop_at(a, now += 10, 0.20f, OFF);
+  s = loop_at(a, now += 10, 0.15f, OFF);
+  EXPECT_TRUE(s.event == Event::EVENT_NONE);
+  s = loop_at(a, now += 10, OFF, OFF);
+  EXPECT_TRUE(s.event == Event::EVENT_OPEN_REACHED);
+  EXPECT_NEAR(a.last_run().average, 0.15f, 1e-6);
+  EXPECT_NEAR(a.last_run().peak, 0.20f, 1e-6);
+}
+
+TEST(CurrentBasedActuatorTest, ChangeOfDirectionKeepsTheFiguresOfTheFirstRun) {
+  auto a = make();
+  a.set_position(0.5f);
+  uint32_t now = 0;
+  a.move_to(now, 1.0f);
+  run(a, now, 1000, RUN, OFF);
+  a.move_to(now, 0.0f);
+  EXPECT_NEAR(a.last_run().average, RUN, 1e-6);
+  run(a, now, 1000, OFF, BLOCK);  // blocked: the obstacle reading is the peak of this run
+  EXPECT_TRUE(a.motion() == Motion::MOTION_STOP);
+  EXPECT_NEAR(a.last_run().peak, BLOCK, 1e-6);
+}
+
+TEST(CurrentBasedActuatorTest, RunWithoutReadingsHasNoFigures) {
+  auto a = make();
+  a.set_position(0.5f);
+  uint32_t now = 0;
+  a.move_to(now, 1.0f);
+  run(a, now, 300, RUN, OFF);
+  a.stop(now);
+  EXPECT_TRUE(std::isnan(a.last_run().average));
+  EXPECT_TRUE(std::isnan(a.last_run().peak));
+}
+
+TEST(CurrentBasedActuatorTest, ToggleFromAConfirmedEndIsAFullRun) {
+  auto a = make();
+  a.set_position(1.0f);
+  uint32_t now = 0;
+  a.move_to(now, 1.0f);  // the restored end is not confirmed: drive into the end switch
+  Step s = run(a, now, 1000, OFF, OFF);
+  EXPECT_TRUE(s.event == Event::EVENT_OPEN_REACHED);
+  const uint32_t start = now;
+  a.toggle(now);
+  EXPECT_TRUE(a.motion() == Motion::MOTION_CLOSE);
+  run(a, now, 19000, OFF, RUN);
+  s = run(a, now, 1000, OFF, OFF);
+  EXPECT_TRUE(s.event == Event::EVENT_CLOSED_REACHED);
+  EXPECT_EQ(a.last_run().full_run_ms, now - start);
+}
+
+TEST(CurrentBasedActuatorTest, EndFoundByRunTimeIsNoStartOfAFullRun) {
+  auto a = make();
+  a.set_max_duration(21000);  // longer than both run times (10 s open, 20 s close)
+  a.set_position(0.5f);
+  uint32_t now = 0;
+  a.move_to(now, 1.0f);
+  Step s = run(a, now, 25000, RUN, OFF);  // the current never falls
+  EXPECT_TRUE(s.event == Event::EVENT_END_NOT_DETECTED);
+  a.move_to(now, 0.0f);
+  run(a, now, 19500, OFF, RUN);
+  s = run(a, now, 1000, OFF, OFF);
+  EXPECT_TRUE(s.event == Event::EVENT_CLOSED_REACHED);
+  EXPECT_EQ(a.last_run().full_run_ms, 0u);
+}
+
 }  // namespace esphome::current_based::testing

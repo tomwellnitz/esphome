@@ -1,7 +1,10 @@
 #pragma once
 
 #include <cfloat>
+#include <cmath>
 #include <cstdint>
+
+#include "esphome/core/defines.h"
 
 namespace esphome::current_based {
 
@@ -26,6 +29,13 @@ enum class Event : uint8_t {
 struct Reading {
   float value;
   uint32_t time;
+};
+
+/// Figures of a finished run, to notice wear or a changed actuator over time.
+struct RunStats {
+  float average{NAN};       ///< Mean of the readings above the moving threshold; NAN if there were none.
+  float peak{NAN};          ///< Highest of those readings; NAN if there were none.
+  uint32_t full_run_ms{0};  ///< From a confirmed end position to the first low reading at the other; else 0.
 };
 
 /// How the entity state has to be published after a call.
@@ -78,6 +88,10 @@ class CurrentBasedActuator {
   float position() const { return this->position_; }
   Motion motion() const { return this->motion_; }
   Motion last_motion() const { return this->last_motion_; }
+#ifdef USE_CURRENT_BASED_VALVE_RUN_STATS
+  /// Figures of the last run that ended (by an event, a stop or a change of direction).
+  const RunStats &last_run() const { return this->last_run_; }
+#endif
   float target() const { return this->target_; }
 
   Step stop(uint32_t now);
@@ -96,6 +110,9 @@ class CurrentBasedActuator {
   void recompute_position_(uint32_t now);
   bool is_at_target_() const;
   bool counts_(const Reading &reading, uint32_t now) const;
+#ifdef USE_CURRENT_BASED_VALVE_RUN_STATS
+  void add_to_stats_(const Reading &reading, float moving);
+#endif
 
   uint32_t open_duration_{0};
   uint32_t close_duration_{0};
@@ -121,6 +138,17 @@ class CurrentBasedActuator {
   uint32_t last_recompute_time_{0};
   uint32_t last_publish_time_{0};
   uint32_t low_since_{0};
+#ifdef USE_CURRENT_BASED_VALVE_RUN_STATS
+  // Figures of the current run, and of the last finished one
+  RunStats last_run_;
+  float stats_sum_{0.0f};
+  float stats_peak_{NAN};
+  uint32_t stats_count_{0};
+  uint32_t stats_last_time_{0};  ///< Time of the last reading added, so a reading judged twice counts once.
+  uint32_t full_run_ms_{0};
+  bool end_measured_{false};  ///< The confirmed end position was found by the current, not by the run time.
+  bool full_run_{false};      ///< This run started at such an end position, towards the other one.
+#endif
 };
 
 }  // namespace esphome::current_based

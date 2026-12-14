@@ -4,6 +4,7 @@
 #include "esphome/components/valve/valve.h"
 #include "esphome/core/automation.h"
 #include "esphome/core/component.h"
+#include "esphome/core/defines.h"
 #include "current_based_actuator.h"
 
 namespace esphome::current_based {
@@ -11,6 +12,14 @@ namespace esphome::current_based {
 class CurrentBasedValve final : public valve::Valve, public Component {
   SUB_SENSOR(open)
   SUB_SENSOR(close)
+#ifdef USE_CURRENT_BASED_VALVE_RUN_STATS
+  SUB_SENSOR(open_run_time)
+  SUB_SENSOR(close_run_time)
+  SUB_SENSOR(open_average_current)
+  SUB_SENSOR(open_peak_current)
+  SUB_SENSOR(close_average_current)
+  SUB_SENSOR(close_peak_current)
+#endif
 
  public:
   void setup() override;
@@ -51,6 +60,9 @@ class CurrentBasedValve final : public valve::Valve, public Component {
   void fire_(TriggerTarget<> action);
   void sync_state_();
   void log_event_(const Step &step);
+#ifdef USE_CURRENT_BASED_VALVE_RUN_STATS
+  void publish_run_stats_(Motion direction);
+#endif
 
   CurrentBasedActuator actuator_;
   TriggerTarget<> open_action_;

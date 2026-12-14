@@ -119,18 +119,28 @@ Step CurrentBasedActuator::loop(uint32_t now, Reading open, Reading close) {
         step.event = Event::EVENT_NO_READING;
     } else if (std::isnan(reading.value) || now - reading.time > this->sensor_timeout_) {
       step.event = Event::EVENT_NO_READING;
-    } else if (reading.value > obstacle) {
-      step.event = Event::EVENT_BLOCKED;
-    } else if (reading.value > moving) {
-      this->current_low_ = false;
     } else {
-      // The current fell. It has to stay low for end_confirm_time: a short dip is not the end switch.
-      if (!this->current_low_) {
-        this->current_low_ = true;
-        this->low_since_ = reading.time;
+#ifdef USE_CURRENT_BASED_VALVE_RUN_STATS
+      this->add_to_stats_(reading, moving);
+#endif
+      if (reading.value > obstacle) {
+        step.event = Event::EVENT_BLOCKED;
+      } else if (reading.value > moving) {
+        this->current_low_ = false;
+      } else {
+        // The current fell. It has to stay low for end_confirm_time: a short dip is not the end switch.
+        if (!this->current_low_) {
+          this->current_low_ = true;
+          this->low_since_ = reading.time;
+        }
+        if (now - this->low_since_ >= this->end_confirm_time_) {
+          step.event = opening ? Event::EVENT_OPEN_REACHED : Event::EVENT_CLOSED_REACHED;
+#ifdef USE_CURRENT_BASED_VALVE_RUN_STATS
+          if (this->full_run_)
+            this->full_run_ms_ = this->low_since_ - this->start_time_;
+#endif
+        }
       }
-      if (now - this->low_since_ >= this->end_confirm_time_)
-        step.event = opening ? Event::EVENT_OPEN_REACHED : Event::EVENT_CLOSED_REACHED;
     }
   }
   if (step.event == Event::EVENT_NONE && run_ms > this->max_duration_) {
@@ -152,6 +162,9 @@ Step CurrentBasedActuator::loop(uint32_t now, Reading open, Reading close) {
   if (step.event != Event::EVENT_NONE) {
     step.run_ms = run_ms;
     this->start_(now, Motion::MOTION_STOP);
+#ifdef USE_CURRENT_BASED_VALVE_RUN_STATS
+    this->end_measured_ = step.event == Event::EVENT_OPEN_REACHED || step.event == Event::EVENT_CLOSED_REACHED;
+#endif
     if (step.event == Event::EVENT_OPEN_REACHED) {
       this->position_ = POSITION_OPEN;
       this->end_confirmed_ = true;
@@ -177,11 +190,26 @@ void CurrentBasedActuator::start_(uint32_t now, Motion motion) {
   if (motion == this->motion_)
     return;
   this->recompute_position_(now);
-  this->motion_ = motion;
+#ifdef USE_CURRENT_BASED_VALVE_RUN_STATS
+  if (this->motion_ != Motion::MOTION_STOP) {
+    const float average = this->stats_count_ > 0 ? this->stats_sum_ / static_cast<float>(this->stats_count_) : NAN;
+    this->last_run_ = RunStats{average, this->stats_peak_, this->full_run_ms_};
+  }
+  if (motion != Motion::MOTION_STOP) {
+    const float from_end = motion == Motion::MOTION_OPEN ? POSITION_CLOSED : POSITION_OPEN;
+    this->full_run_ = this->end_confirmed_ && this->end_measured_ && this->position_ == from_end;
+    this->full_run_ms_ = 0;
+    this->stats_sum_ = 0.0f;
+    this->stats_peak_ = NAN;
+    this->stats_count_ = 0;
+    this->stats_last_time_ = now;
+  }
+#endif
   if (motion != Motion::MOTION_STOP) {
     this->last_motion_ = motion;
     this->end_confirmed_ = false;
   }
+  this->motion_ = motion;
   this->current_low_ = false;
   this->start_time_ = now;
   this->last_recompute_time_ = now;
@@ -219,6 +247,19 @@ bool CurrentBasedActuator::counts_(const Reading &reading, uint32_t now) const {
   const uint32_t taken_at = reading.time - this->start_time_;
   return taken_at <= now - this->start_time_ && taken_at > this->start_sensing_delay_;
 }
+
+#ifdef USE_CURRENT_BASED_VALVE_RUN_STATS
+void CurrentBasedActuator::add_to_stats_(const Reading &reading, float moving) {
+  // Only readings of the running motor, each once: loop() may judge the same reading several times.
+  if (!(reading.value > moving) || reading.time == this->stats_last_time_)
+    return;
+  this->stats_last_time_ = reading.time;
+  this->stats_sum_ += reading.value;
+  this->stats_count_++;
+  if (std::isnan(this->stats_peak_) || reading.value > this->stats_peak_)
+    this->stats_peak_ = reading.value;
+}
+#endif
 
 bool CurrentBasedActuator::is_at_target_() const {
   // End positions are only reached by the current falling (handled in loop()), never by the run time alone.

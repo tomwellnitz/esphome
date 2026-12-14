@@ -91,6 +91,22 @@ valve:
     start_sensing_delay: 1.5s
     sensor_timeout: 3s
     end_confirm_time: 1s
+    open_run_time:
+      name: Mixing Valve open run time
+    close_run_time:
+      name: Mixing Valve close run time
+    open_average_current:
+      name: Mixing Valve open average current
+      unit_of_measurement: A
+    open_peak_current:
+      name: Mixing Valve open peak current
+      unit_of_measurement: A
+    close_average_current:
+      name: Mixing Valve close average current
+      unit_of_measurement: A
+    close_peak_current:
+      name: Mixing Valve close peak current
+      unit_of_measurement: A
     malfunction_action:
       - logger.log: Malfunction detected
     on_open:

@@ -12,5 +12,6 @@ def override_manifest(manifest: ComponentManifestOverride) -> None:
     async def to_code_testing(config: ConfigType) -> None:
         cg.add_define("USE_CURRENT_BASED_MALFUNCTION_TRIGGER")
         cg.add_define("USE_VALVE_PREFERENCES")
+        cg.add_define("USE_CURRENT_BASED_VALVE_RUN_STATS")
 
     manifest.to_code = to_code_testing

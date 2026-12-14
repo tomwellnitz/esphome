@@ -3,6 +3,7 @@
 #include "esphome/core/log.h"
 
 #include <cfloat>
+#include <cmath>
 
 namespace esphome::current_based {
 
@@ -114,6 +115,10 @@ void CurrentBasedValve::apply_(const Step &step) {
     // fire on every publish at an end position; the first progress publish follows once the estimate has left it.
     this->publish_state(false);
   }
+#ifdef USE_CURRENT_BASED_VALVE_RUN_STATS
+  if (step.from != Motion::MOTION_STOP && motion != step.from)
+    this->publish_run_stats_(step.from);
+#endif
 
 #ifdef USE_CURRENT_BASED_MALFUNCTION_TRIGGER
   if (step.event == Event::EVENT_MALFUNCTION && this->on_malfunction_ != nullptr)
@@ -136,6 +141,24 @@ void CurrentBasedValve::apply_(const Step &step) {
   }
   this->apply_depth_--;
 }
+
+#ifdef USE_CURRENT_BASED_VALVE_RUN_STATS
+void CurrentBasedValve::publish_run_stats_(Motion direction) {
+  // A copy: an automation on one of these sensors may send a command that ends a run and replaces last_run().
+  const RunStats run = this->actuator_.last_run();
+  const bool opening = direction == Motion::MOTION_OPEN;
+  if (run.full_run_ms != 0) {
+    sensor::Sensor *run_time = opening ? this->open_run_time_sensor_ : this->close_run_time_sensor_;
+    PUBLISH_STATE(run_time, run.full_run_ms / 1e3f);
+  }
+  if (!std::isnan(run.average)) {
+    sensor::Sensor *average = opening ? this->open_average_current_sensor_ : this->close_average_current_sensor_;
+    sensor::Sensor *peak = opening ? this->open_peak_current_sensor_ : this->close_peak_current_sensor_;
+    PUBLISH_STATE(average, run.average);
+    PUBLISH_STATE(peak, run.peak);
+  }
+}
+#endif
 
 void CurrentBasedValve::sync_state_() {
   this->position = this->actuator_.position();
@@ -218,6 +241,14 @@ void CurrentBasedValve::dump_config() {
   LOG_VALVE("", "Current Based Valve", this);
   LOG_SENSOR("  ", "Open Sensor", this->open_sensor_);
   LOG_SENSOR("  ", "Close Sensor", this->close_sensor_);
+#ifdef USE_CURRENT_BASED_VALVE_RUN_STATS
+  LOG_SENSOR("  ", "Open Run Time", this->open_run_time_sensor_);
+  LOG_SENSOR("  ", "Close Run Time", this->close_run_time_sensor_);
+  LOG_SENSOR("  ", "Open Average Current", this->open_average_current_sensor_);
+  LOG_SENSOR("  ", "Open Peak Current", this->open_peak_current_sensor_);
+  LOG_SENSOR("  ", "Close Average Current", this->close_average_current_sensor_);
+  LOG_SENSOR("  ", "Close Peak Current", this->close_peak_current_sensor_);
+#endif
   ESP_LOGCONFIG(TAG,
                 "  Open moving current threshold: %.3fA\n"
                 "  Close moving current threshold: %.3fA\n"

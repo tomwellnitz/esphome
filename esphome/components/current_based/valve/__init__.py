@@ -9,6 +9,7 @@ from esphome.const import (
     CONF_OPEN_ACTION,
     CONF_OPEN_DURATION,
     CONF_STOP_ACTION,
+    STATE_CLASS_MEASUREMENT,
 )
 from esphome.types import ConfigType
 
@@ -32,6 +33,20 @@ CODEOWNERS = ["@tomwellnitz"]
 CONF_SENSOR_TIMEOUT = "sensor_timeout"
 # Not in the cover: how long the current has to stay below the moving threshold to count as the end position.
 CONF_END_CONFIRM_TIME = "end_confirm_time"
+# Not in the cover: figures of each run, to notice wear or a changed actuator over time.
+CONF_OPEN_RUN_TIME = "open_run_time"
+CONF_CLOSE_RUN_TIME = "close_run_time"
+CONF_OPEN_AVERAGE_CURRENT = "open_average_current"
+CONF_OPEN_PEAK_CURRENT = "open_peak_current"
+CONF_CLOSE_AVERAGE_CURRENT = "close_average_current"
+CONF_CLOSE_PEAK_CURRENT = "close_peak_current"
+CURRENT_FIGURES = (
+    CONF_OPEN_AVERAGE_CURRENT,
+    CONF_OPEN_PEAK_CURRENT,
+    CONF_CLOSE_AVERAGE_CURRENT,
+    CONF_CLOSE_PEAK_CURRENT,
+)
+RUN_STATS_SENSORS = (CONF_OPEN_RUN_TIME, CONF_CLOSE_RUN_TIME, *CURRENT_FIGURES)
 
 CurrentBasedValve = current_based_ns.class_(
     "CurrentBasedValve", valve.Valve, cg.Component
@@ -114,6 +129,20 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(
                 CONF_END_CONFIRM_TIME, default="0ms"
             ): cv.positive_time_period_milliseconds,
+            **{
+                cv.Optional(key): sensor.sensor_schema(
+                    kind=sensor.DURATION_S, accuracy_decimals=1
+                )
+                for key in (CONF_OPEN_RUN_TIME, CONF_CLOSE_RUN_TIME)
+            },
+            # The unit is the one of open_sensor and close_sensor (A or W), so the user sets it.
+            **{
+                cv.Optional(key): sensor.sensor_schema(
+                    state_class=STATE_CLASS_MEASUREMENT,
+                    accuracy_decimals=3,
+                )
+                for key in CURRENT_FIGURES
+            },
         }
     )
     .extend(cv.COMPONENT_SCHEMA),
@@ -177,3 +206,8 @@ async def to_code(config: ConfigType) -> None:
     cg.add(var.set_start_sensing_delay(config[CONF_START_SENSING_DELAY]))
     cg.add(var.set_sensor_timeout(config[CONF_SENSOR_TIMEOUT]))
     cg.add(var.set_end_confirm_time(config[CONF_END_CONFIRM_TIME]))
+    for key in RUN_STATS_SENSORS:
+        if sensor_config := config.get(key):
+            cg.add_define("USE_CURRENT_BASED_VALVE_RUN_STATS")
+            sens = await sensor.new_sensor(sensor_config)
+            cg.add(getattr(var, f"set_{key}_sensor")(sens))
