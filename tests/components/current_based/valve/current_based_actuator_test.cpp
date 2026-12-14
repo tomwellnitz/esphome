@@ -63,6 +63,25 @@ Step run(CurrentBasedActuator &a, uint32_t &now, uint32_t duration, float open_c
   return step;
 }
 
+void end_confirm_time_counts_from_the_reading_with_a_slow_sensor() {
+  // Readings every 500 ms: the end is confirmed in the loop 1 s after the first low reading, without a third one.
+  auto a = make();
+  a.set_end_confirm_time(1000);
+  a.set_position(0.5f);
+  uint32_t now = 0;
+  a.move_to(now, 1.0f);
+  Step s = run_with(a, now, 1000, Reading{RUN, 1000}, Reading{OFF, 1000});
+  EXPECT_TRUE(s.event == Event::EVENT_NONE);
+  // First low reading at 1500, the next one at 2000; nothing new after that.
+  s = run_with(a, now, 500, Reading{OFF, 1500}, Reading{OFF, 1500});
+  EXPECT_TRUE(s.event == Event::EVENT_NONE);
+  s = run_with(a, now, 500, Reading{OFF, 2000}, Reading{OFF, 2000});
+  EXPECT_TRUE(s.event == Event::EVENT_NONE);
+  s = run_with(a, now, 1000, Reading{OFF, 2000}, Reading{OFF, 2000});
+  EXPECT_TRUE(s.event == Event::EVENT_OPEN_REACHED);
+  EXPECT_EQ(now, 2500u);
+}
+
 }  // namespace
 
 TEST(CurrentBasedActuatorTest, PositionFollowsRunTime) {
@@ -549,6 +568,45 @@ TEST(CurrentBasedActuatorTest, ReadingInTheSameMsAsTheStartDoesNotCount) {
   Step s = run_with(a, now, 100, Reading{OFF, 1000}, Reading{OFF, 1000});
   EXPECT_TRUE(s.event == Event::EVENT_NONE);
   s = loop_at(a, now += 10, OFF, OFF);
+  EXPECT_TRUE(s.event == Event::EVENT_OPEN_REACHED);
+}
+
+TEST(CurrentBasedActuatorTest, ShortDipIsNoEndPositionWithEndConfirmTime) {
+  auto a = make();
+  a.set_end_confirm_time(1000);
+  a.set_position(0.0f);
+  uint32_t now = 0;
+  a.move_to(now, 1.0f);
+  Step s = run(a, now, 1000, RUN, OFF);
+  EXPECT_TRUE(s.event == Event::EVENT_NONE);
+  // The current drops for 500 ms, then the motor runs on: no end position.
+  s = run(a, now, 500, OFF, OFF);
+  EXPECT_TRUE(s.event == Event::EVENT_NONE);
+  s = run(a, now, 500, RUN, OFF);
+  EXPECT_TRUE(s.event == Event::EVENT_NONE);
+  EXPECT_TRUE(a.motion() == Motion::MOTION_OPEN);
+  // The real end: low for end_confirm_time, counted from the first low reading.
+  const uint32_t first_low = now + 10;
+  s = run(a, now, 2000, OFF, OFF);
+  EXPECT_TRUE(s.event == Event::EVENT_OPEN_REACHED);
+  EXPECT_EQ(now - first_low, 1000u);
+  EXPECT_EQ(a.position(), 1.0f);
+}
+
+TEST(CurrentBasedActuatorTest, EndConfirmTimeStartsAgainWithEachRun) {
+  auto a = make();
+  a.set_end_confirm_time(1000);
+  a.set_position(0.5f);
+  uint32_t now = 0;
+  a.move_to(now, 1.0f);
+  run(a, now, 1000, RUN, OFF);
+  run(a, now, 500, OFF, OFF);  // low, but stopped before it was confirmed
+  a.stop(now);
+  a.move_to(now, 1.0f);
+  // The low reading of the last run does not count towards this one.
+  Step s = run(a, now, 1000, OFF, OFF);
+  EXPECT_TRUE(s.event == Event::EVENT_NONE);
+  s = run(a, now, 1000, OFF, OFF);
   EXPECT_TRUE(s.event == Event::EVENT_OPEN_REACHED);
 }
 

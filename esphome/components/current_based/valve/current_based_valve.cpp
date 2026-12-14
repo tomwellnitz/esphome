@@ -227,11 +227,12 @@ void CurrentBasedValve::dump_config() {
                 "  Start sensing delay: %.1fs\n"
                 "  Max duration: %.1fs\n"
                 "  Sensor timeout: %.1fs\n"
+                "  End confirm time: %.1fs\n"
                 "  Malfunction detection: %s",
                 a.get_open_moving_current_threshold(), a.get_close_moving_current_threshold(),
                 a.get_open_duration() / 1e3f, a.get_close_duration() / 1e3f, a.get_obstacle_rollback() * 100,
                 a.get_start_sensing_delay() / 1e3f, a.get_max_duration() / 1e3f, a.get_sensor_timeout() / 1e3f,
-                YESNO(a.get_malfunction_detection()));
+                a.get_end_confirm_time() / 1e3f, YESNO(a.get_malfunction_detection()));
   if (a.get_open_obstacle_current_threshold() != FLT_MAX) {
     ESP_LOGCONFIG(TAG, "  Open obstacle current threshold: %.3fA", a.get_open_obstacle_current_threshold());
   }

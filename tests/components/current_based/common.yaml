@@ -90,6 +90,7 @@ valve:
     max_duration: 150s
     start_sensing_delay: 1.5s
     sensor_timeout: 3s
+    end_confirm_time: 1s
     malfunction_action:
       - logger.log: Malfunction detected
     on_open:

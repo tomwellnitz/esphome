@@ -57,6 +57,7 @@ class CurrentBasedActuator {
   void set_obstacle_rollback(float fraction) { this->obstacle_rollback_ = fraction; }
   void set_malfunction_detection(bool on) { this->malfunction_detection_ = on; }
   void set_sensor_timeout(uint32_t ms) { this->sensor_timeout_ = ms; }
+  void set_end_confirm_time(uint32_t ms) { this->end_confirm_time_ = ms; }
 
   uint32_t get_open_duration() const { return this->open_duration_; }
   uint32_t get_close_duration() const { return this->close_duration_; }
@@ -69,6 +70,7 @@ class CurrentBasedActuator {
   float get_obstacle_rollback() const { return this->obstacle_rollback_; }
   bool get_malfunction_detection() const { return this->malfunction_detection_; }
   uint32_t get_sensor_timeout() const { return this->sensor_timeout_; }
+  uint32_t get_end_confirm_time() const { return this->end_confirm_time_; }
 
   /// Set the position without moving, e.g. the restored one. 0 = closed, 1 = open. An end position set this way
   /// counts as not confirmed, so the next command to it drives into the end switch.
@@ -104,6 +106,7 @@ class CurrentBasedActuator {
   uint32_t max_duration_{UINT32_MAX};
   uint32_t start_sensing_delay_{0};
   uint32_t sensor_timeout_{UINT32_MAX};
+  uint32_t end_confirm_time_{0};
   float obstacle_rollback_{0.0f};
   bool malfunction_detection_{true};
 
@@ -113,9 +116,11 @@ class CurrentBasedActuator {
   Motion last_motion_{Motion::MOTION_OPEN};
   bool rolled_back_{false};    ///< Set by rollback(), cleared by the next command.
   bool end_confirmed_{false};  ///< The position is an end position confirmed by the current since the last run.
+  bool current_low_{false};    ///< The current of this run is at or below the moving threshold, since low_since_.
   uint32_t start_time_{0};
   uint32_t last_recompute_time_{0};
   uint32_t last_publish_time_{0};
+  uint32_t low_since_{0};
 };
 
 }  // namespace esphome::current_based

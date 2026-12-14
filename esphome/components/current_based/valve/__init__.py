@@ -30,6 +30,8 @@ CODEOWNERS = ["@tomwellnitz"]
 
 # Not in the cover: how long the active current sensor may go without a reading while the motor runs.
 CONF_SENSOR_TIMEOUT = "sensor_timeout"
+# Not in the cover: how long the current has to stay below the moving threshold to count as the end position.
+CONF_END_CONFIRM_TIME = "end_confirm_time"
 
 CurrentBasedValve = current_based_ns.class_(
     "CurrentBasedValve", valve.Valve, cg.Component
@@ -72,6 +74,13 @@ def _validate_limits(config: ConfigType) -> ConfigType:
             f"'{CONF_SENSOR_TIMEOUT}' must be at least {MIN_SENSOR_TIMEOUT_MS}ms",
             [CONF_SENSOR_TIMEOUT],
         )
+    # A sensor that only reports changes gives no reading while the current stays low; the end would then never be
+    # confirmed before the missing reading stops the run.
+    if config[CONF_END_CONFIRM_TIME] >= config[CONF_SENSOR_TIMEOUT]:
+        raise cv.Invalid(
+            f"'{CONF_END_CONFIRM_TIME}' must be shorter than '{CONF_SENSOR_TIMEOUT}'",
+            [CONF_END_CONFIRM_TIME],
+        )
     return config
 
 
@@ -101,6 +110,9 @@ CONFIG_SCHEMA = cv.All(
             ): cv.positive_time_period_milliseconds,
             cv.Optional(
                 CONF_SENSOR_TIMEOUT, default="5s"
+            ): cv.positive_time_period_milliseconds,
+            cv.Optional(
+                CONF_END_CONFIRM_TIME, default="0ms"
             ): cv.positive_time_period_milliseconds,
         }
     )
@@ -164,3 +176,4 @@ async def to_code(config: ConfigType) -> None:
         cg.add(var.set_on_malfunction(callback))
     cg.add(var.set_start_sensing_delay(config[CONF_START_SENSING_DELAY]))
     cg.add(var.set_sensor_timeout(config[CONF_SENSOR_TIMEOUT]))
+    cg.add(var.set_end_confirm_time(config[CONF_END_CONFIRM_TIME]))

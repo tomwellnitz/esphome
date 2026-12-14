@@ -37,6 +37,7 @@ class CurrentBasedValve final : public valve::Valve, public Component {
   void set_obstacle_rollback(float fraction) { this->actuator_.set_obstacle_rollback(fraction); }
   void set_malfunction_detection(bool on) { this->actuator_.set_malfunction_detection(on); }
   void set_sensor_timeout(uint32_t ms) { this->actuator_.set_sensor_timeout(ms); }
+  void set_end_confirm_time(uint32_t ms) { this->actuator_.set_end_confirm_time(ms); }
 
  protected:
   void control(const valve::ValveCall &call) override;

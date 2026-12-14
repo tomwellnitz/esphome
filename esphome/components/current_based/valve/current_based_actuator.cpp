@@ -121,8 +121,16 @@ Step CurrentBasedActuator::loop(uint32_t now, Reading open, Reading close) {
       step.event = Event::EVENT_NO_READING;
     } else if (reading.value > obstacle) {
       step.event = Event::EVENT_BLOCKED;
-    } else if (!(reading.value > moving)) {
-      step.event = opening ? Event::EVENT_OPEN_REACHED : Event::EVENT_CLOSED_REACHED;
+    } else if (reading.value > moving) {
+      this->current_low_ = false;
+    } else {
+      // The current fell. It has to stay low for end_confirm_time: a short dip is not the end switch.
+      if (!this->current_low_) {
+        this->current_low_ = true;
+        this->low_since_ = reading.time;
+      }
+      if (now - this->low_since_ >= this->end_confirm_time_)
+        step.event = opening ? Event::EVENT_OPEN_REACHED : Event::EVENT_CLOSED_REACHED;
     }
   }
   if (step.event == Event::EVENT_NONE && run_ms > this->max_duration_) {
@@ -174,6 +182,7 @@ void CurrentBasedActuator::start_(uint32_t now, Motion motion) {
     this->last_motion_ = motion;
     this->end_confirmed_ = false;
   }
+  this->current_low_ = false;
   this->start_time_ = now;
   this->last_recompute_time_ = now;
   this->last_publish_time_ = now;
