@@ -12,6 +12,19 @@ ESPHOME_LOG_TAG(TAG, "current_based.valve");
 static constexpr uint32_t ROLLBACK_TIMEOUT_ID = 0;
 /// Pause between stopping at an obstacle and moving back, as in the current_based cover.
 static constexpr uint32_t ROLLBACK_DELAY_MS = 300;
+#ifdef USE_CURRENT_BASED_VALVE_CALIBRATION
+static constexpr uint32_t CALIBRATION_TIMEOUT_ID = 1;
+/// Pause between the runs of a calibration, so the relays switch cleanly and the motor stands still.
+static constexpr uint32_t CALIBRATION_PAUSE_MS = 1000;
+/// Kept apart from the entity's restored state, which uses version 0.
+static constexpr uint32_t CALIBRATION_PREF_VERSION = 0x43425643;
+
+/// Run times measured by a calibration.
+struct LearnedRunTimes {
+  uint32_t open_ms;
+  uint32_t close_ms;
+};
+#endif
 
 using namespace esphome::valve;
 
@@ -29,6 +42,9 @@ ValveTraits CurrentBasedValve::get_traits() {
 }
 
 void CurrentBasedValve::setup() {
+#ifdef USE_CURRENT_BASED_VALVE_CALIBRATION
+  this->load_calibration_();
+#endif
   // Each reading is judged as it arrives, so an end position or obstacle is seen without waiting for the next loop.
   this->open_sensor_->add_on_state_callback([this](float) {
     this->open_reading_time_ = now();
@@ -40,6 +56,11 @@ void CurrentBasedValve::setup() {
   });
   // Also sets up saving the state, so it runs even when a command has already arrived.
   auto restore = this->restore_state_();
+#ifdef USE_CURRENT_BASED_VALVE_CALIBRATION
+  // A calibration from on_boot started before the position was known: it returns to the restored one.
+  if (restore.has_value())
+    this->actuator_.set_restored_position(restore->position);
+#endif
   // A command may already have arrived (on_boot with a high priority); then that run stays as it is.
   if (this->actuator_.motion() != Motion::MOTION_STOP)
     return;
@@ -71,6 +92,13 @@ void CurrentBasedValve::control(const ValveCall &call) {
   this->command_count_++;
   // A new command replaces a pending move back from an obstacle.
   this->cancel_timeout(ROLLBACK_TIMEOUT_ID);
+#ifdef USE_CURRENT_BASED_VALVE_CALIBRATION
+  // and a calibration, also the return to the position before it
+  this->cancel_timeout(CALIBRATION_TIMEOUT_ID);
+  if (this->actuator_.cancel_calibration()) {
+    ESP_LOGW(TAG, "'%s' - Calibration ended by a command, run times unchanged", LOG_STR_ARG(this->get_log_name()));
+  }
+#endif
   if (call.get_stop()) {
     this->apply_(this->actuator_.stop(now()));
   }
@@ -130,6 +158,11 @@ void CurrentBasedValve::apply_(const Step &step) {
       this->apply_(this->actuator_.rollback(now()));
     });
   }
+
+#ifdef USE_CURRENT_BASED_VALVE_CALIBRATION
+  if (step.calibration != Calibration::CALIBRATION_NONE)
+    this->on_calibration_(step, command_count);
+#endif
 
   // Before setup() (a command from on_boot) the loop stays as it is: disable_loop() would skip setup().
   if (this->is_ready()) {
@@ -236,6 +269,74 @@ void CurrentBasedValve::log_event_(const Step &step) {
   }
 }
 
+#ifdef USE_CURRENT_BASED_VALVE_CALIBRATION
+void CurrentBasedValve::calibrate() {
+  this->command_count_++;
+  this->cancel_timeout(ROLLBACK_TIMEOUT_ID);
+  this->cancel_timeout(CALIBRATION_TIMEOUT_ID);
+  ESP_LOGI(TAG, "'%s' - Calibration started", LOG_STR_ARG(this->get_log_name()));
+  this->apply_(this->actuator_.calibrate(now()));
+}
+
+void CurrentBasedValve::load_calibration_() {
+  auto &a = this->actuator_;
+  // The configured run times are part of the key: after a change of them (a changed actuator or setup) the measured
+  // ones no longer apply and are not found.
+  const uint32_t close_ms = a.get_configured_close_duration();
+  const uint32_t key =
+      CALIBRATION_PREF_VERSION ^ a.get_configured_open_duration() ^ ((close_ms << 16) | (close_ms >> 16));
+  this->calibration_pref_ = this->make_entity_preference<LearnedRunTimes>(key, true);
+  LearnedRunTimes learned;
+  if (!this->calibration_pref_.load(&learned))
+    return;
+  if (!a.accepts_run_time(learned.open_ms, Motion::MOTION_OPEN) ||
+      !a.accepts_run_time(learned.close_ms, Motion::MOTION_CLOSE)) {
+    ESP_LOGW(TAG, "'%s' - Measured run times %.1fs and %.1fs no longer fit max_duration, using the configured ones",
+             LOG_STR_ARG(this->get_log_name()), learned.open_ms / 1e3f, learned.close_ms / 1e3f);
+    return;
+  }
+  a.use_run_times(learned.open_ms, learned.close_ms);
+  this->calibrated_ = true;
+}
+
+void CurrentBasedValve::on_calibration_(const Step &step, uint8_t command_count) {
+  switch (step.calibration) {
+    case Calibration::CALIBRATION_NONE:
+      return;
+    case Calibration::CALIBRATION_ABORTED:
+      ESP_LOGW(TAG, "'%s' - Calibration aborted by the event above, run times unchanged",
+               LOG_STR_ARG(this->get_log_name()));
+      return;
+    case Calibration::CALIBRATION_NOT_MOVED:
+      ESP_LOGW(TAG,
+               "'%s' - Calibration aborted: the current never rose above the moving threshold, run times unchanged",
+               LOG_STR_ARG(this->get_log_name()));
+      return;
+    case Calibration::CALIBRATION_OUT_OF_RANGE:
+      ESP_LOGW(TAG,
+               "'%s' - Calibration aborted: run time of %.1fs is under half the configured one or too close to "
+               "max_duration, run times unchanged",
+               LOG_STR_ARG(this->get_log_name()), step.run_ms / 1e3f);
+      return;
+    case Calibration::CALIBRATION_NEXT_RUN:
+      break;
+    case Calibration::CALIBRATION_DONE: {
+      const LearnedRunTimes learned{this->actuator_.get_open_duration(), this->actuator_.get_close_duration()};
+      this->calibration_pref_.save(&learned);
+      this->calibrated_ = true;
+      ESP_LOGI(TAG, "'%s' - Calibrated: open duration %.1fs, close duration %.1fs", LOG_STR_ARG(this->get_log_name()),
+               learned.open_ms / 1e3f, learned.close_ms / 1e3f);
+      break;
+    }
+  }
+  // A command from a trigger or callback in between has ended the calibration.
+  if (command_count == this->command_count_) {
+    this->set_timeout(CALIBRATION_TIMEOUT_ID, CALIBRATION_PAUSE_MS,
+                      [this]() { this->apply_(this->actuator_.calibration_next(now())); });
+  }
+}
+#endif
+
 void CurrentBasedValve::dump_config() {
   const auto &a = this->actuator_;
   LOG_VALVE("", "Current Based Valve", this);
@@ -264,6 +365,10 @@ void CurrentBasedValve::dump_config() {
                 a.get_open_duration() / 1e3f, a.get_close_duration() / 1e3f, a.get_obstacle_rollback() * 100,
                 a.get_start_sensing_delay() / 1e3f, a.get_max_duration() / 1e3f, a.get_sensor_timeout() / 1e3f,
                 a.get_end_confirm_time() / 1e3f, YESNO(a.get_malfunction_detection()));
+#ifdef USE_CURRENT_BASED_VALVE_CALIBRATION
+  ESP_LOGCONFIG(TAG, "  Run times: %s",
+                this->calibrated_ ? LOG_STR_LITERAL("measured by calibration") : LOG_STR_LITERAL("as configured"));
+#endif
   if (a.get_open_obstacle_current_threshold() != FLT_MAX) {
     ESP_LOGCONFIG(TAG, "  Open obstacle current threshold: %.3fA", a.get_open_obstacle_current_threshold());
   }

@@ -127,6 +127,9 @@ Step CurrentBasedActuator::loop(uint32_t now, Reading open, Reading close) {
         step.event = Event::EVENT_BLOCKED;
       } else if (reading.value > moving) {
         this->current_low_ = false;
+#ifdef USE_CURRENT_BASED_VALVE_CALIBRATION
+        this->motor_ran_ = true;
+#endif
       } else {
         // The current fell. It has to stay low for end_confirm_time: a short dip is not the end switch.
         if (!this->current_low_) {
@@ -161,6 +164,9 @@ Step CurrentBasedActuator::loop(uint32_t now, Reading open, Reading close) {
 
   if (step.event != Event::EVENT_NONE) {
     step.run_ms = run_ms;
+#ifdef USE_CURRENT_BASED_VALVE_CALIBRATION
+    const uint32_t end_ms = this->low_since_ - this->start_time_;  // only meaningful for an end position reached
+#endif
     this->start_(now, Motion::MOTION_STOP);
 #ifdef USE_CURRENT_BASED_VALVE_RUN_STATS
     this->end_measured_ = step.event == Event::EVENT_OPEN_REACHED || step.event == Event::EVENT_CLOSED_REACHED;
@@ -175,6 +181,9 @@ Step CurrentBasedActuator::loop(uint32_t now, Reading open, Reading close) {
       this->position_ = opening ? POSITION_OPEN : POSITION_CLOSED;
       this->end_confirmed_ = true;
     }
+#ifdef USE_CURRENT_BASED_VALVE_CALIBRATION
+    this->calibration_step_(step, end_ms);
+#endif
     step.publish = Publish::PUBLISH_STATE;
     return step;
   }
@@ -206,6 +215,9 @@ void CurrentBasedActuator::start_(uint32_t now, Motion motion) {
   }
 #endif
   if (motion != Motion::MOTION_STOP) {
+#ifdef USE_CURRENT_BASED_VALVE_CALIBRATION
+    this->motor_ran_ = false;
+#endif
     this->last_motion_ = motion;
     this->end_confirmed_ = false;
   }
@@ -258,6 +270,82 @@ void CurrentBasedActuator::add_to_stats_(const Reading &reading, float moving) {
   this->stats_count_++;
   if (std::isnan(this->stats_peak_) || reading.value > this->stats_peak_)
     this->stats_peak_ = reading.value;
+}
+#endif
+
+#ifdef USE_CURRENT_BASED_VALVE_CALIBRATION
+Step CurrentBasedActuator::calibrate(uint32_t now) {
+  this->recompute_position_(now);
+  // While moving, return to where the running command was going.
+  this->return_to_target_ = this->motion_ != Motion::MOTION_STOP;
+  this->return_position_ = this->return_to_target_ ? this->target_ : this->position_;
+  // Always drive into the closed end first, even if it looks reached: an end assumed after max_duration is not one.
+  this->calibration_phase_ = Phase::PHASE_TO_CLOSED;
+  this->end_confirmed_ = false;
+  return this->move_to(now, POSITION_CLOSED);
+}
+
+Step CurrentBasedActuator::calibration_next(uint32_t now) {
+  if (this->motion_ != Motion::MOTION_STOP)
+    return Step{this->motion_};
+  switch (this->calibration_phase_) {
+    case Phase::PHASE_OPENING:
+      return this->move_to(now, POSITION_OPEN);
+    case Phase::PHASE_CLOSING:
+      return this->move_to(now, POSITION_CLOSED);
+    case Phase::PHASE_RETURNING:
+      this->calibration_phase_ = Phase::PHASE_IDLE;
+      return this->move_to(now, this->return_position_);
+    case Phase::PHASE_IDLE:
+    case Phase::PHASE_TO_CLOSED:
+      break;
+  }
+  return Step{this->motion_};
+}
+
+void CurrentBasedActuator::set_restored_position(float position) {
+  if (this->calibrating() && !this->return_to_target_ && !std::isnan(position))
+    this->return_position_ = clamp_position(position);
+}
+
+bool CurrentBasedActuator::cancel_calibration() {
+  const bool running = this->calibrating();
+  this->calibration_phase_ = Phase::PHASE_IDLE;
+  return running;
+}
+
+void CurrentBasedActuator::calibration_step_(Step &step, uint32_t end_ms) {
+  if (!this->calibrating())
+    return;
+  // A timed run must have moved the motor: a current that is low from the start (relay or motor fault) would
+  // otherwise look like an end position reached at once. The closing run before them may start at the end.
+  const Phase phase = this->calibration_phase_;
+  if (phase == Phase::PHASE_TO_CLOSED && step.event == Event::EVENT_CLOSED_REACHED) {
+    this->calibration_phase_ = Phase::PHASE_OPENING;
+    step.calibration = Calibration::CALIBRATION_NEXT_RUN;
+  } else if ((phase == Phase::PHASE_OPENING && step.event == Event::EVENT_OPEN_REACHED) ||
+             (phase == Phase::PHASE_CLOSING && step.event == Event::EVENT_CLOSED_REACHED)) {
+    const bool opening = phase == Phase::PHASE_OPENING;
+    if (!this->motor_ran_) {
+      step.calibration = Calibration::CALIBRATION_NOT_MOVED;
+    } else if (!this->accepts_run_time(end_ms, opening ? Motion::MOTION_OPEN : Motion::MOTION_CLOSE)) {
+      step.calibration = Calibration::CALIBRATION_OUT_OF_RANGE;
+      step.run_ms = end_ms;
+    } else if (opening) {
+      this->learned_open_ms_ = end_ms;
+      this->calibration_phase_ = Phase::PHASE_CLOSING;
+      step.calibration = Calibration::CALIBRATION_NEXT_RUN;
+    } else {
+      this->open_duration_ = this->learned_open_ms_;
+      this->close_duration_ = end_ms;
+      this->calibration_phase_ = Phase::PHASE_RETURNING;
+      step.calibration = Calibration::CALIBRATION_DONE;
+    }
+  } else {
+    step.calibration = Calibration::CALIBRATION_ABORTED;
+  }
+  if (step.calibration != Calibration::CALIBRATION_NEXT_RUN && step.calibration != Calibration::CALIBRATION_DONE)
+    this->calibration_phase_ = Phase::PHASE_IDLE;
 }
 #endif
 

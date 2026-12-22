@@ -5,13 +5,16 @@ import esphome.config_validation as cv
 from esphome.const import (
     CONF_CLOSE_ACTION,
     CONF_CLOSE_DURATION,
+    CONF_ID,
     CONF_MAX_DURATION,
     CONF_OPEN_ACTION,
     CONF_OPEN_DURATION,
     CONF_STOP_ACTION,
     STATE_CLASS_MEASUREMENT,
 )
-from esphome.types import ConfigType
+from esphome.core import ID
+from esphome.cpp_generator import MockObj
+from esphome.types import ConfigType, TemplateArgsType
 
 from ..cover import (
     CONF_CLOSE_MOVING_CURRENT_THRESHOLD,
@@ -211,3 +214,30 @@ async def to_code(config: ConfigType) -> None:
             cg.add_define("USE_CURRENT_BASED_VALVE_RUN_STATS")
             sens = await sensor.new_sensor(sensor_config)
             cg.add(getattr(var, f"set_{key}_sensor")(sens))
+
+
+CALIBRATE_ACTION_SCHEMA = automation.maybe_simple_id(
+    {cv.Required(CONF_ID): cv.use_id(CurrentBasedValve)}
+)
+_calibrate_builder = automation.apply_action_builder(
+    "current_based.calibrate",
+    CALIBRATE_ACTION_SCHEMA,
+    automation.ApplyCall("calibrate()"),
+)
+
+
+@automation.register_action(
+    "current_based.calibrate",
+    automation.ApplyAction,
+    CALIBRATE_ACTION_SCHEMA,
+    synchronous=True,
+)
+async def calibrate_to_code(
+    config: ConfigType,
+    action_id: ID,
+    template_arg: cg.TemplateArguments,
+    args: TemplateArgsType,
+) -> MockObj:
+    # The calibration is only built when the action is used.
+    cg.add_define("USE_CURRENT_BASED_VALVE_CALIBRATION")
+    return await _calibrate_builder(config, action_id, template_arg, args)

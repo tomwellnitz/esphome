@@ -82,6 +82,31 @@ void end_confirm_time_counts_from_the_reading_with_a_slow_sensor() {
   EXPECT_EQ(now, 2500u);
 }
 
+/// Drives the closing or opening run of a calibration: `ms` of a running motor, then the end switch cuts it.
+Step calibration_run(CurrentBasedActuator &a, uint32_t &now, uint32_t ms) {
+  const bool opening = a.motion() == Motion::MOTION_OPEN;
+  Step s = run(a, now, ms, opening ? RUN : OFF, opening ? OFF : RUN);
+  if (s.event != Event::EVENT_NONE)
+    return s;
+  return run(a, now, 1000, OFF, OFF);
+}
+
+/// Runs a started calibration to its end and starts the return, so target() is the position it returns to.
+void finish_calibration(CurrentBasedActuator &a, uint32_t &now) {
+  calibration_run(a, now, 10000);
+  now += 1000;
+  a.calibration_next(now);
+  calibration_run(a, now, 10000);
+  now += 1000;
+  a.calibration_next(now);
+  calibration_run(a, now, 20000);
+  now += 1000;
+  a.calibration_next(now);
+}
+
+// A second calibration is judged against the configured run times too, as the loading after a restart is: a time
+// taken against the measured one could be stored and then dropped at the next start.
+
 }  // namespace
 
 TEST(CurrentBasedActuatorTest, PositionFollowsRunTime) {
@@ -717,6 +742,220 @@ TEST(CurrentBasedActuatorTest, EndFoundByRunTimeIsNoStartOfAFullRun) {
   s = run(a, now, 1000, OFF, OFF);
   EXPECT_TRUE(s.event == Event::EVENT_CLOSED_REACHED);
   EXPECT_EQ(a.last_run().full_run_ms, 0u);
+}
+
+TEST(CurrentBasedActuatorTest, CalibrationMeasuresBothRunTimes) {
+  auto a = make();
+  a.set_position(0.3f);
+  uint32_t now = 0;
+  Step s = a.calibrate(now);
+  EXPECT_TRUE(a.motion() == Motion::MOTION_CLOSE);
+  EXPECT_TRUE(a.calibrating());
+  s = calibration_run(a, now, 5000);
+  EXPECT_TRUE(s.event == Event::EVENT_CLOSED_REACHED);
+  EXPECT_TRUE(s.calibration == Calibration::CALIBRATION_NEXT_RUN);
+  now += 1000;
+  s = a.calibration_next(now);
+  EXPECT_TRUE(s.from == Motion::MOTION_STOP);
+  EXPECT_TRUE(a.motion() == Motion::MOTION_OPEN);
+  uint32_t start = now;
+  s = calibration_run(a, now, 12000);
+  EXPECT_TRUE(s.event == Event::EVENT_OPEN_REACHED);
+  EXPECT_TRUE(s.calibration == Calibration::CALIBRATION_NEXT_RUN);
+  EXPECT_EQ(now - start, 12010u);            // the first low reading, 10 ms after the last running one
+  EXPECT_EQ(a.get_open_duration(), 10000u);  // only replaced when both runs succeeded
+  now += 1000;
+  a.calibration_next(now);
+  EXPECT_TRUE(a.motion() == Motion::MOTION_CLOSE);
+  s = calibration_run(a, now, 18000);
+  EXPECT_TRUE(s.event == Event::EVENT_CLOSED_REACHED);
+  EXPECT_TRUE(s.calibration == Calibration::CALIBRATION_DONE);
+  EXPECT_EQ(a.get_open_duration(), 12010u);
+  EXPECT_EQ(a.get_close_duration(), 18010u);
+  EXPECT_TRUE(!a.calibrating());
+  // Back to the position before the calibration, by the measured run time.
+  now += 1000;
+  a.calibration_next(now);
+  EXPECT_TRUE(a.motion() == Motion::MOTION_OPEN);
+  EXPECT_NEAR(a.target(), 0.3f, 1e-6);
+  start = now;
+  s = run(a, now, 10000, RUN, OFF);
+  EXPECT_TRUE(s.event == Event::EVENT_TARGET_REACHED);
+  EXPECT_TRUE(s.calibration == Calibration::CALIBRATION_NONE);
+  EXPECT_NEAR(static_cast<double>(now - start), 0.3 * 12010, 20);
+  s = a.calibration_next(now);
+  EXPECT_TRUE(a.motion() == Motion::MOTION_STOP);
+}
+
+TEST(CurrentBasedActuatorTest, CalibrationAlwaysStartsByClosing) {
+  auto a = make();
+  a.set_max_duration(25000);
+  a.set_position(0.5f);
+  uint32_t now = 0;
+  a.move_to(now, 0.0f);
+  Step s = run(a, now, 30000, OFF, RUN);  // the current never falls: the closed end is only assumed
+  EXPECT_TRUE(s.event == Event::EVENT_END_NOT_DETECTED);
+  a.calibrate(now);
+  EXPECT_TRUE(a.motion() == Motion::MOTION_CLOSE);
+  EXPECT_TRUE(a.calibrating());
+}
+
+TEST(CurrentBasedActuatorTest, CalibrationWhileOpeningReturnsToTheTarget) {
+  auto a = make();
+  a.set_position(0.2f);
+  uint32_t now = 0;
+  a.move_to(now, 0.8f);
+  run(a, now, 2000, RUN, OFF);
+  Step s = a.calibrate(now);
+  EXPECT_TRUE(s.from == Motion::MOTION_OPEN);
+  EXPECT_TRUE(a.motion() == Motion::MOTION_CLOSE);
+  calibration_run(a, now, 10000);
+  now += 1000;
+  a.calibration_next(now);
+  calibration_run(a, now, 10000);
+  now += 1000;
+  a.calibration_next(now);
+  s = calibration_run(a, now, 20000);
+  EXPECT_TRUE(s.calibration == Calibration::CALIBRATION_DONE);
+  now += 1000;
+  a.calibration_next(now);
+  EXPECT_NEAR(a.target(), 0.8f, 1e-6);
+}
+
+TEST(CurrentBasedActuatorTest, ImplausibleRunTimeLearnsNothing) {
+  auto a = make();
+  a.set_max_duration(30000);
+  a.set_position(0.0f);
+  uint32_t now = 0;
+  a.calibrate(now);
+  calibration_run(a, now, 0);
+  now += 1000;
+  a.calibration_next(now);
+  Step s = calibration_run(a, now, 4000);  // under half of 10 s: e.g. the motor's thermal cut-out
+  EXPECT_TRUE(s.event == Event::EVENT_OPEN_REACHED);
+  EXPECT_TRUE(s.calibration == Calibration::CALIBRATION_OUT_OF_RANGE);
+  EXPECT_EQ(s.run_ms, 4010u);  // the time that was judged, for the log
+  EXPECT_TRUE(!a.calibrating());
+  EXPECT_EQ(a.get_open_duration(), 10000u);
+  // Too close to max_duration (30 s / 1.2 = 25 s) is not taken either.
+  EXPECT_TRUE(a.accepts_run_time(25000, Motion::MOTION_CLOSE));
+  EXPECT_TRUE(!a.accepts_run_time(25010, Motion::MOTION_CLOSE));
+}
+
+// A calibration started before setup() returns to the position restored after it, unless a command was running
+TEST(CurrentBasedActuatorTest, RestoredPositionOnlyReplacesAnAssumedReturnPosition) {
+  // No calibration: nothing to return to, and nothing moves
+  auto idle = make();
+  uint32_t now = 0;
+  idle.set_restored_position(0.2f);
+  idle.calibration_next(now);
+  EXPECT_TRUE(idle.motion() == Motion::MOTION_STOP);
+
+  // Started at a standstill: NaN is ignored, a value out of range is clamped
+  auto standing = make();
+  standing.calibrate(now);
+  standing.set_restored_position(1.5f);
+  standing.set_restored_position(NAN);
+  finish_calibration(standing, now);
+  EXPECT_NEAR(standing.target(), 1.0f, 1e-6);
+
+  // Started while a command was running: back to that command's target
+  auto moving = make();
+  moving.set_position(0.2f);
+  moving.move_to(now, 0.8f);
+  moving.calibrate(now);
+  moving.set_restored_position(0.25f);
+  finish_calibration(moving, now);
+  EXPECT_NEAR(moving.target(), 0.8f, 1e-6);
+}
+
+TEST(CurrentBasedActuatorTest, CalibrationIsJudgedAgainstTheConfiguredRunTimes) {
+  auto a = make();
+  a.set_position(0.0f);
+  uint32_t now = 0;
+  a.calibrate(now);
+  calibration_run(a, now, 0);
+  now += 1000;
+  a.calibration_next(now);
+  calibration_run(a, now, 6000);
+  now += 1000;
+  a.calibration_next(now);
+  Step s = calibration_run(a, now, 12000);
+  EXPECT_TRUE(s.calibration == Calibration::CALIBRATION_DONE);
+  EXPECT_EQ(a.get_open_duration(), 6010u);
+  EXPECT_EQ(a.get_configured_open_duration(), 10000u);
+  now += 1000;
+  a.calibration_next(now);
+  run(a, now, 1000, OFF, OFF);
+
+  a.calibrate(now);
+  calibration_run(a, now, 0);
+  now += 1000;
+  a.calibration_next(now);
+  s = calibration_run(a, now, 4000);  // over half of the measured 6 s, under half of the configured 10 s
+  EXPECT_TRUE(s.calibration == Calibration::CALIBRATION_OUT_OF_RANGE);
+  EXPECT_EQ(a.get_open_duration(), 6010u);
+}
+
+TEST(CurrentBasedActuatorTest, ObstacleAbortsTheCalibration) {
+  auto a = make();
+  a.set_position(0.0f);
+  uint32_t now = 0;
+  a.calibrate(now);
+  calibration_run(a, now, 0);
+  now += 1000;
+  a.calibration_next(now);
+  Step s = run(a, now, 3000, RUN, OFF);
+  s = run(a, now, 1000, BLOCK, OFF);
+  EXPECT_TRUE(s.event == Event::EVENT_BLOCKED);
+  EXPECT_TRUE(s.calibration == Calibration::CALIBRATION_ABORTED);
+  EXPECT_TRUE(!a.calibrating());
+  EXPECT_EQ(a.get_open_duration(), 10000u);
+  EXPECT_TRUE(a.calibration_next(now).from == Motion::MOTION_STOP);
+  EXPECT_TRUE(a.motion() == Motion::MOTION_STOP);
+}
+
+TEST(CurrentBasedActuatorTest, MotorThatNeverRanLearnsNothing) {
+  auto a = make();
+  a.set_position(0.0f);
+  uint32_t now = 0;
+  a.calibrate(now);
+  calibration_run(a, now, 0);
+  now += 1000;
+  a.calibration_next(now);
+  Step s = run(a, now, 2000, OFF, OFF);  // relay or motor fault: no current at all
+  EXPECT_TRUE(s.event == Event::EVENT_OPEN_REACHED);
+  EXPECT_TRUE(s.calibration == Calibration::CALIBRATION_NOT_MOVED);
+  EXPECT_EQ(a.get_open_duration(), 10000u);
+}
+
+TEST(CurrentBasedActuatorTest, MaxDurationAbortsTheCalibration) {
+  auto a = make();
+  a.set_max_duration(15000);
+  a.set_position(0.0f);
+  uint32_t now = 0;
+  a.calibrate(now);
+  calibration_run(a, now, 0);
+  now += 1000;
+  a.calibration_next(now);
+  Step s = run(a, now, 20000, RUN, OFF);  // the actuator is slower than max_duration allows
+  EXPECT_TRUE(s.event == Event::EVENT_END_NOT_DETECTED);
+  EXPECT_TRUE(s.calibration == Calibration::CALIBRATION_ABORTED);
+  EXPECT_EQ(a.get_open_duration(), 10000u);
+}
+
+TEST(CurrentBasedActuatorTest, CancelEndsACalibrationWaitingForItsNextRun) {
+  auto a = make();
+  a.set_position(0.5f);
+  uint32_t now = 0;
+  a.calibrate(now);
+  calibration_run(a, now, 10000);
+  EXPECT_TRUE(a.calibrating());
+  EXPECT_TRUE(a.cancel_calibration());
+  EXPECT_TRUE(!a.calibrating());
+  EXPECT_TRUE(!a.cancel_calibration());
+  a.calibration_next(now);
+  EXPECT_TRUE(a.motion() == Motion::MOTION_STOP);
 }
 
 }  // namespace esphome::current_based::testing

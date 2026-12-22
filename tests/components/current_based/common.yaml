@@ -146,3 +146,9 @@ button:
       - valve.close: mixing_valve
       - valve.toggle: mixing_valve
       - valve.stop: mixing_valve
+  - platform: template
+    name: Valve calibrate
+    on_press:
+      - current_based.calibrate: mixing_valve
+      - current_based.calibrate:
+          id: mixing_valve

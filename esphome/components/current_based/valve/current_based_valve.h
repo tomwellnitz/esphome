@@ -5,6 +5,7 @@
 #include "esphome/core/automation.h"
 #include "esphome/core/component.h"
 #include "esphome/core/defines.h"
+#include "esphome/core/preferences.h"
 #include "current_based_actuator.h"
 
 namespace esphome::current_based {
@@ -47,6 +48,10 @@ class CurrentBasedValve final : public valve::Valve, public Component {
   void set_malfunction_detection(bool on) { this->actuator_.set_malfunction_detection(on); }
   void set_sensor_timeout(uint32_t ms) { this->actuator_.set_sensor_timeout(ms); }
   void set_end_confirm_time(uint32_t ms) { this->actuator_.set_end_confirm_time(ms); }
+#ifdef USE_CURRENT_BASED_VALVE_CALIBRATION
+  /// Measure both run times (see CurrentBasedActuator::calibrate()) and keep them in flash.
+  void calibrate();
+#endif
 
  protected:
   void control(const valve::ValveCall &call) override;
@@ -63,6 +68,11 @@ class CurrentBasedValve final : public valve::Valve, public Component {
 #ifdef USE_CURRENT_BASED_VALVE_RUN_STATS
   void publish_run_stats_(Motion direction);
 #endif
+#ifdef USE_CURRENT_BASED_VALVE_CALIBRATION
+  /// Use run times measured before, if they were measured with the run times configured now.
+  void load_calibration_();
+  void on_calibration_(const Step &step, uint8_t command_count);
+#endif
 
   CurrentBasedActuator actuator_;
   TriggerTarget<> open_action_;
@@ -74,9 +84,15 @@ class CurrentBasedValve final : public valve::Valve, public Component {
 #endif
   uint32_t open_reading_time_{0};
   uint32_t close_reading_time_{0};
+#ifdef USE_CURRENT_BASED_VALVE_CALIBRATION
+  ESPPreferenceObject calibration_pref_;
+#endif
   uint8_t command_count_{0};  ///< Counts commands, to notice one issued from a trigger or callback.
   uint8_t fire_count_{0};     ///< Counts fired actions, to notice one fired from within another.
   uint8_t apply_depth_{0};    ///< Calls of apply_() running; a reading published from within one waits for the loop.
+#ifdef USE_CURRENT_BASED_VALVE_CALIBRATION
+  bool calibrated_{false};  ///< The run times in use were measured by a calibration.
+#endif
 };
 
 }  // namespace esphome::current_based
