@@ -41,6 +41,8 @@ bool GenibusBus::send(GenibusDevice *device, std::span<const uint8_t> apdus) {
     std::copy(apdus.begin(), apdus.end(), pending.apdus.begin());
     pending.size = static_cast<uint8_t>(apdus.size());
     this->enable_loop();
+    // A request from update() would otherwise wait for the rest of a long loop_interval
+    App.wake_loop_threadsafe();
     return true;
   }
   ESP_LOGW(TAG, "Device 0x%02X is not registered", device->get_address());
@@ -100,7 +102,7 @@ void GenibusBus::transmit_next_() {
     this->rx_.reset();
     ESP_LOGV_HEX(TAG, frame.data(), size, MAX_LOG_BYTES, "TX %s");
     // build_request() cannot fail here: send() limits the request to MAX_REQUEST_SIZE
-    if (size == 0 || !this->write_frame({frame.data(), size}))
+    if (!this->write_frame({frame.data(), size}))
       this->finish_(GenibusError::GENIBUS_ERROR_WRITE_FAILED);
     return;
   }
@@ -152,6 +154,8 @@ void GenibusBus::finish_(GenibusError error, std::span<const uint8_t> apdus) {
       this->quiet_ = true;
       this->quiet_since_ = App.get_loop_component_start_time();
       this->wake_after_(QUIET_MS);
+    } else {
+      App.wake_loop_threadsafe();  // another device's request may be waiting
     }
     const LogString *text = GenibusErrorStrings::get_log_str(static_cast<uint8_t>(error), 0);
     this->status_comm_result(ok, text);
@@ -159,12 +163,16 @@ void GenibusBus::finish_(GenibusError error, std::span<const uint8_t> apdus) {
       ESP_LOGD(TAG, "Request to 0x%02X: %s", this->active_address_, LOG_STR_ARG(text));
     }
   }
-  if (device == nullptr || this->active_ != device)  // a disconnect while logging ended it
-    return;
   this->active_ = nullptr;
+  this->deliver_(device, {error, apdus});
+}
+
+void GenibusBus::deliver_(GenibusDevice *device, const GenibusResponse &response) {
+  // on_response() can lose the connection, which ends the waiting requests from in here
+  GenibusDevice *previous = this->delivering_;
   this->delivering_ = device;
-  device->on_response({error, apdus});
-  this->delivering_ = nullptr;
+  device->on_response(response);
+  this->delivering_ = previous;
 }
 
 void GenibusBus::write_failed_() {
@@ -185,7 +193,7 @@ void GenibusBus::connection_lost_() {
     if (pending.size == 0)
       continue;
     pending.size = 0;
-    pending.device->on_response({GenibusError::GENIBUS_ERROR_DISCONNECTED, {}});
+    this->deliver_(pending.device, {GenibusError::GENIBUS_ERROR_DISCONNECTED, {}});
   }
   if (this->down_notified_)
     return;
